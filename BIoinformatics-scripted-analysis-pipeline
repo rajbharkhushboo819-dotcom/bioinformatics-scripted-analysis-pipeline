@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Bioinformatics Task 03: Scripted Analysis Pipeline (All-in-One)
+Runs end-to-end from a clean checkout with a single command:
+    python3 run_pipeline.py
+"""
+
+import csv
+import json
+import math
+import os
+
+# ==============================================================================
+# CENTRALIZED PIPELINE PARAMETERS (Edit thresholds and file paths here)
+# ==============================================================================
+RAW_INPUT = "data/raw/expression_counts.csv"
+INTERMEDIATE_OUTPUT = "data/intermediate/significant_genes.csv"
+FINAL_SUMMARY = "results/pipeline_summary.json"
+
+PADJ_THRESHOLD = 0.05
+MIN_ABS_LOG2FC = 1.0
+# ==============================================================================
+
+SAMPLE_RAW_DATA = """gene_id,gene_symbol,log2_fc,p_value,padj,mean_expr
+ENSG00000141510,TP53,-2.15,0.000012,0.00045,1420.5
+ENSG00000012048,BRCA1,-1.82,0.000084,0.00190,865.2
+ENSG00000157764,BRAF,2.48,0.000003,0.00018,1940.0
+ENSG00000133703,KRAS,1.64,0.000410,0.00620,1120.8
+ENSG00000146648,EGFR,2.91,0.000001,0.00009,2310.4
+ENSG00000171862,PTEN,-1.45,0.001200,0.01450,950.1
+ENSG00000112715,VEGFA,1.95,0.000045,0.00110,1580.7
+ENSG00000105329,TGFB1,0.62,0.085000,0.24000,640.3
+ENSG00000136997,MYC,2.12,0.000019,0.00062,1795.6
+ENSG00000142208,AKT1,0.48,0.142000,0.31000,512.0
+ENSG00000184661,CDKN2A,-2.34,0.000007,0.00031,730.9
+ENSG00000075624,ACTB,0.05,0.780000,0.89000,5420.0
+"""
+
+
+def ensure_sample_input(raw_path: str) -> None:
+    """Creates sample input CSV automatically if running from a clean checkout."""
+    if not os.path.exists(raw_path):
+        os.makedirs(os.path.dirname(raw_path), exist_ok=True)
+        with open(raw_path, "w", encoding="utf-8") as f:
+            f.write(SAMPLE_RAW_DATA.strip() + "\n")
+
+
+def step1_filter_and_score(
+    in_path: str, out_path: str, padj_max: float, abs_lfc_min: float
+) -> None:
+    """Step 1: Filter significant genes, score priority, and preserve intermediate CSV."""
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    kept = []
+
+    with open(in_path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            lfc = float(row["log2_fc"])
+            padj = float(row["padj"])
+            expr = float(row["mean_expr"])
+            if padj <= padj_max and abs(lfc) >= abs_lfc_min:
+                direction = "upregulated" if lfc > 0 else "downregulated"
+                priority_score = round(abs(lfc) * (-math.log10(max(padj, 1e-300))), 4)
+                kept.append({
+                    "gene_id": row["gene_id"],
+                    "gene_symbol": row["gene_symbol"],
+                    "direction": direction,
+                    "log2_fc": lfc,
+                    "padj": padj,
+                    "mean_expr": expr,
+                    "priority_score": priority_score,
+                })
+
+    kept.sort(key=lambda x: x["priority_score"], reverse=True)
+    fieldnames = [
+        "gene_id",
+        "gene_symbol",
+        "direction",
+        "log2_fc",
+        "padj",
+        "mean_expr",
+        "priority_score",
+    ]
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(kept)
+
+
+def step2_summarize_hits(in_path: str, out_path: str) -> None:
+    """Step 2: Read preserved intermediate CSV and write final summary JSON."""
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    rows = []
+
+    with open(in_path, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            rows.append({
+                "gene_id": r["gene_id"],
+                "gene_symbol": r["gene_symbol"],
+                "direction": r["direction"],
+                "log2_fc": float(r["log2_fc"]),
+                "padj": float(r["padj"]),
+                "mean_expr": float(r["mean_expr"]),
+                "priority_score": float(r["priority_score"]),
+            })
+
+    up_genes = [r["gene_symbol"] for r in rows if r["direction"] == "upregulated"]
+    down_genes = [r["gene_symbol"] for r in rows if r["direction"] == "downregulated"]
+
+    summary = {
+        "total_significant_genes": len(rows),
+        "upregulated_count": len(up_genes),
+        "downregulated_count": len(down_genes),
+        "upregulated_genes": up_genes,
+        "downregulated_genes": down_genes,
+        "top_hits": rows[:5],
+    }
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+
+
+def main() -> None:
+    ensure_sample_input(RAW_INPUT)
+    step1_filter_and_score(RAW_INPUT, INTERMEDIATE_OUTPUT, PADJ_THRESHOLD, MIN_ABS_LOG2FC)
+    step2_summarize_hits(INTERMEDIATE_OUTPUT, FINAL_SUMMARY)
+    print(f"Pipeline completed successfully. Outputs: {INTERMEDIATE_OUTPUT} and {FINAL_SUMMARY}")
+
+
+if __name__ == "__main__":
+    main()
